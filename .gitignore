@@ -1,0 +1,5 @@
+youngpool-sol-state.json
+youngpool-sol.lock
+*.log
+verdict-youngpool-*.md
+node_modules/
