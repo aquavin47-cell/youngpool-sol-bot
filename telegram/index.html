@@ -1,0 +1,113 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SOL CEPAT POOL MUDA — paper-forward</title>
+<style>
+  body { font-family: system-ui, sans-serif; margin: 0; padding: 16px; background: #101418; color: #e8edf2; }
+  h1 { font-size: 20px; margin: 0 0 4px; }
+  .sub { color: #9fb0c0; font-size: 13px; margin-bottom: 16px; }
+  .cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; margin-bottom: 16px; }
+  .card { background: #1a2129; border-radius: 10px; padding: 12px; }
+  .card .label { font-size: 12px; color: #9fb0c0; }
+  .card .value { font-size: 20px; font-weight: 700; margin-top: 2px; }
+  .pos { color: #3ddc84; } .neg { color: #ff6b6b; }
+  .bar { height: 10px; background: #2a333f; border-radius: 5px; overflow: hidden; margin-top: 6px; }
+  .bar > div { height: 100%; background: #3ddc84; }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; margin-bottom: 20px; }
+  th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid #26303c; }
+  th { color: #9fb0c0; font-weight: 600; }
+  h2 { font-size: 16px; margin: 18px 0 8px; }
+  .verdict { background: #1a2129; border-radius: 10px; padding: 12px; font-size: 14px; }
+</style>
+</head>
+<body>
+<h1>SOL CEPAT POOL MUDA — paper-forward</h1>
+<div class="sub" id="sub">memuat…</div>
+<div class="cards" id="cards"></div>
+<div class="verdict" id="verdict"></div>
+<h2>Posisi terbuka</h2>
+<div id="open"></div>
+<h2>Close terakhir</h2>
+<div id="closes"></div>
+<script>
+const RENT = 0.0575;
+function fmt(x, d = 4) { return Number(x || 0).toFixed(d); }
+function pct(x) { return (Number(x || 0) * 100).toFixed(2) + "%"; }
+function cls(x) { return x > 0 ? "pos" : x < 0 ? "neg" : ""; }
+function stats(closes, field, pctField) {
+  const n = closes.length;
+  let wins = 0, gw = 0, gl = 0, tot = 0, totPct = 0;
+  for (const c of closes) {
+    const pnl = Number(c[field]) || 0;
+    tot += pnl; totPct += Number(c[pctField]) || 0;
+    if (pnl > 0) { wins++; gw += pnl; } else if (pnl < 0) { gl += -pnl; }
+  }
+  const pf = gl > 0 ? gw / gl : (gw > 0 ? Infinity : 0);
+  return { n, wr: n ? wins / n : 0, pf, meanPct: n ? totPct / n : 0, total: tot };
+}
+async function load() {
+  let s;
+  try {
+    const r = await fetch("/state.json", { cache: "no-store" });
+    if (!r.ok) throw new Error("state belum ada");
+    s = await r.json();
+  } catch (e) {
+    document.getElementById("sub").textContent = "State belum ada — tunggu tick pertama (cron 5 menit).";
+    return;
+  }
+  const closes = s.closes || [];
+  const positions = s.positions || [];
+  let equity = Number(s.cashSol) || 0;
+  for (const p of positions) equity += (Number(p.lastValueSol ?? p.depositSol) || 0) + RENT;
+  const cal = stats(closes, "pnlSol", "pnlPct");
+  const spot = stats(closes, "pnlSpotSol", "pnlSpotPct");
+  const days = (Date.now() - s.startedAt) / 86400000;
+  const progress = Math.min(100, (closes.length / 30) * 100);
+  document.getElementById("sub").textContent =
+    "Start " + s.startedAtIso + " · " + days.toFixed(1) + " hari · tick " + s.ticks +
+    " · terakhir " + (s.lastTickAt ? new Date(s.lastTickAt).toLocaleString() : "-");
+  document.getElementById("cards").innerHTML = [
+    ["Ekuitas", fmt(equity) + " SOL"],
+    ["Kas", fmt(s.cashSol) + " SOL"],
+    ["Terbuka", positions.length + " / 6"],
+    ["Close", closes.length + " / 30"],
+    ["WR terkalibrasi", pct(cal.wr)],
+    ["PF terkalibrasi", cal.pf === Infinity ? "∞" : cal.pf.toFixed(2)],
+    ["Mean terkalibrasi", pct(cal.meanPct) + "/trade"],
+    ["PF Spot", spot.pf === Infinity ? "∞" : spot.pf.toFixed(2)],
+    ["Mean Spot", pct(spot.meanPct) + "/trade"],
+  ].map(([l, v]) => '<div class="card"><div class="label">' + l + '</div><div class="value">' + v + "</div></div>").join("");
+  let status;
+  if (s.verdict) status = "Verdict terpicu: " + s.verdict.note + " Status: " + s.verdict.status;
+  else if (s.entriesStopped) status = "Entry dihentikan (total stop).";
+  else status = "Run berjalan — verdict pada 30 close atau 14 hari. Bar: WR >40% + PF >1,2 (terkalibrasi), Spot mean ≥ −1%/trade.";
+  document.getElementById("verdict").innerHTML =
+    "<b>Progress verdict:</b> " + closes.length + "/30 close · " + days.toFixed(1) + "/14 hari" +
+    '<div class="bar"><div style="width:' + progress + '%"></div></div><div style="margin-top:8px">' + status + "</div>";
+  document.getElementById("open").innerHTML = positions.length === 0
+    ? "<p>Tidak ada posisi terbuka.</p>"
+    : "<table><tr><th>Pool</th><th>Umur entry</th><th>Ratio entry</th><th>Hold</th><th>Nilai (cal)</th><th>Nilai (Spot)</th><th>Fee</th></tr>" +
+      positions.map(p => {
+        const holdMin = Math.round((Date.now() - p.entryTs) / 60000);
+        const pnlCal = (p.lastValueSol / p.depositSol - 1);
+        return "<tr><td>" + (p.name || p.symbol) + "</td><td>" +
+          (p.entryPoolAgeHours === null || p.entryPoolAgeHours === undefined ? "-" : Number(p.entryPoolAgeHours).toFixed(2) + "j") +
+          "</td><td>" + Number(p.thesis?.entryRatioPct || 0).toFixed(2) + "%</td><td>" +
+          holdMin + "m</td><td class=\"" + cls(pnlCal) + "\">" + fmt(p.lastValueSol) + " (" + pct(pnlCal) + ")</td><td>" +
+          fmt(p.lastValueSpotSol) + "</td><td>" + fmt(p.feesAccruedSol, 6) + "</td></tr>";
+      }).join("") + "</table>";
+  const last = [...closes].sort((a, b) => b.ts - a.ts).slice(0, 30);
+  document.getElementById("closes").innerHTML = last.length === 0
+    ? "<p>Belum ada close.</p>"
+    : "<table><tr><th>Waktu</th><th>Pool</th><th>Exit</th><th>Hold</th><th>PnL cal</th><th>PnL Spot</th><th>Fee</th></tr>" +
+      last.map(c => "<tr><td>" + new Date(c.ts).toLocaleString() + "</td><td>" + (c.name || c.symbol) + "</td><td>" +
+        c.reason + "</td><td>" + c.holdMin + "m</td><td class=\"" + cls(c.pnlPct) + "\">" + pct(c.pnlPct) +
+        "</td><td class=\"" + cls(c.pnlSpotPct) + "\">" + pct(c.pnlSpotPct) + "</td><td>" + fmt(c.feesSol, 6) + "</td></tr>").join("") + "</table>";
+}
+load();
+setInterval(load, 30000);
+</script>
+</body>
+</html>
